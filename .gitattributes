@@ -1,2 +1,2 @@
-*.ipynb linguist-detectable=false
-*.jl linguist-language=Julia
+*.ipynb linguist-detectable=true
+*.jl linguist-detectable=true
