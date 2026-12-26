@@ -60,6 +60,8 @@ Email: [baiwei12@mail.ustc.edu.cn](mailto:baiwei12@mail.ustc.edu.cn); [baiweiphy
 
 **Huasheng Xie** — Guidance on the BO framework.
 
+Email: [huashengxie@gmail.com](mailto:huashengxie@gmail.com)
+
 ## License
 
 BSD 3-Clause License. See [LICENSE](LICENSE).
