@@ -1,0 +1,187 @@
+"""
+Description: Core implementation of oblique plasma wave dispersion relation solver.
+Features a composite velocity distribution function combining:
+1. Subtracted-Kappa distribution
+2. Subtracted-Maxwellian distribution
+3. hybrid distribution  
+This hybrid approach enables modeling of non-Maxwellian space plasmas.
+Author: Bai Wei (baiweiphys@gmail.com, baiwei12@mail.ustc.edu.cn)
+Created: 2026-01-20
+Changelog:
+2026-02-22: Updated to include parallel and perpendicular cases based on flags in bosk.in. 
+"""
+
+# to run : julia --project=../../.. main_bosk.jl
+
+
+using CSV
+# using DataFrames
+# using DelimitedFiles   # This provides writedlm and readdlm
+using ProgressMeter
+# using HDF5  # for .h5 files
+# using JLD2  # for .jld2 files
+# using MAT   # for .mat files
+
+const PROJECT_ROOT = abspath(joinpath(@__DIR__, "..", "..", ".."))
+include(joinpath(PROJECT_ROOT, "tools", "create_data_folder.jl"))
+include(joinpath(PROJECT_ROOT, "tools", "save_results.jl"))
+include(joinpath(PROJECT_ROOT, "tools", "read_bosk.jl"))
+include(joinpath(PROJECT_ROOT, "tools", "display_runtime.jl"))
+include(joinpath(PROJECT_ROOT, "src", "BOSK.jl"))
+using .BOSK: select_solver, PlasmaParameters
+
+if !@isdefined(phys)
+    const phys = BOSK.PhysicalConstants.SI
+end
+
+
+##################
+# Input Parameters
+##################
+# J-pole
+"""
+# J=2.1:  Huba2009, 2-pole
+# J=2.2:  Martin1979, 2-pole, J=2, I=3
+# J=3:    Martin1980, 3-pole, J=3, I=3
+# J=4.1:  Martin1980, 4-pole, J=4, I=5 
+# J=4.2:  new calculation, J=4, I=5
+# J=8.1:  Ronnmark1982, 8-pole for Z function
+# J=8.2:  J=8, I=8
+# J=8.3:  J=8, I=10
+# J=8.4:  optimized J=8 pole from Xie 2024
+# J=10.1  J=10 (I=12,K=8) pole from Xie 2024
+# J=10.2  J=10 (I=14,K=6) pole from Xie 2024
+# J=12.1: J=12; I=16; 2014;
+# J=12.2: J=12; I=16; 2018
+# J=12.3: J=12; I=12;
+# J=16.1: J=16; I=18; 
+# J=16.2: J=16 (I=16,K=20) pole from Xie 2024 
+# J=16.3: J=16 (J=24,I=8) pole from Xie 2024
+# J=20:   J=20 (I=23,K=17) pole from Xie 2024
+# J=24.1: (J=24,I=24) pole from BO code
+# J=24.2: J=24 (I=24,K=24) pole from Xie 2024
+"""
+J_opt = 8.1
+
+# select_eigsolver=0: 'eigen()'; select_eigsolver=1: sparse 'eigs()'
+# For matrices with size n ≤ 8,000:
+# directly calling eigen(Matrix(M)) is the fastest and most accurate method
+# memory usage is completely fine on any modern computer (2025)
+select_eigsolver = 0
+#
+B0 = 1.0e0 ## background magnetic field in z direction 
+#
+nk = 100
+kk0 = range(1e-4, 0.4, nk)
+
+# load bosk.in
+df, par_data = read_bosk(joinpath(@__DIR__, "bosk.in"))
+# df, par_data = read_bosk("./bosk.in")
+
+# Convert DataFrame to Matrix
+par_data = Matrix(df)
+
+# Get plasma parameters
+plasmaParams = PlasmaParameters(B0, par_data, phys, J_opt)
+(; S, Ns, J_opt) = plasmaParams.meta
+(; is_sk, is_sm, is_para) = plasmaParams.flags
+(; Tsz, Tsx, vtsz, vtsx, As, us0) = plasmaParams.thermo
+(; wps, wcs, rhocs, lambdaDs, ms, ns0) = plasmaParams.physics
+(; kappas, betas, Deltas) = plasmaParams.dist_params
+# J = floor(Int, J_opt)
+#
+if is_para
+    theta_deg = 0.0   # in degree
+    println("Running parallel propagation case (theta = 0°)")
+else
+    theta_deg = 90.0   # in degree
+    println("Running perpendicular propagation case (theta = 90°)")
+end
+theta_rad = theta_deg * pi / 180   # in radian
+
+#
+kDs = 1.0 ./ lambdaDs
+kn = sqrt(kDs[1]^2 + kDs[2]^2)
+wn = sqrt(wps[1]^2 + wps[2]^2)
+
+# Thermal speed of the sth component is vs = (Tsparallel/ms)^0.5
+vs = @. (phys.kB * Tsz / ms)^0.5
+
+# gyroradius of the ion is ai = vi/Omegai*(Tiperp/Tiparallel)^0.5
+# ai = vs[3]/wcs[3]*sqrt(Tsx[3]/Tsz[3])
+
+###############################
+# Precompute k and trig factors
+###############################
+k_scale = kn
+kvals = kk0 .* k_scale
+sθ = sin.(theta_rad)
+cθ = cos.(theta_rad)
+
+#
+solver = select_solver(plasmaParams, select_eigsolver, phys)
+# -------------------------------
+# Pre-determine the number of modes (nw) by running the solver once
+# -------------------------------
+kval_test = kvals[1]        # Wavevector magnitude for the first k-point
+kx_test = kval_test * sθ    # x-component of the wavevector
+kz_test = kval_test * cθ    # z-component of the wavevector
+
+# Call the solver once to find out how many eigenvalues/modes it returns
+nw = length(solver(kx_test, kz_test)[1])
+# Pre-allocate the matrix that will store all frequencies for all k-points
+ww = zeros(ComplexF64, nk, nw)    # Pre-allocation
+
+# -------------------------------
+# Main loop over all k-points
+# -------------------------------
+p = Progress(nk, desc="Simulation Progress: ", dt=0.5, barglyphs=BarGlyphs("[=> ]"))
+start_time = time()
+for ik = 1:nk
+    # Current wavevector components
+    kval = kvals[ik]   # Normalize by ion gyroradius
+    kx = kval * sθ
+    kz = kval * cθ
+    # Solve the eigenvalue problem for this (kx, kz)
+    w, _ = solver(kx, kz)   # w contains the complex frequencies
+    # Store the frequencies for this k-point in the corresponding row
+    ww[ik, :] .= w
+
+    # Progress indicator
+    next!(p)
+end
+runtime = time() - start_time
+display_runtime(runtime)
+println("ww type: ", typeof(ww))
+println("ww size: ", size(ww))
+# wr = real(ww)
+# wi = imag(ww)
+
+
+# -------------------------------
+# Save the results
+# -------------------------------
+prefix::String = "bosk"
+dat_dir = create_data_folder(pwd(), "output")
+save_results(prefix, dat_dir; formats=[:jld2],
+    theta_deg, kk0, kvals, B0, Tsz, Tsx, us0,
+    ww, wps, wcs, wn, rhocs, lambdaDs, ms, ns0, Ns, runtime)
+
+# save_results(prefix, dat_dir; formats=[:h5, :mat, :jld2],
+#     theta_deg, kk0, kvals, B0, Tsz, Tsx, us0,
+#     ai, ww, wps, wcs, rhocs, lambdaDs, ms, ns0, Ns, runtime)
+
+# -------------------------------
+# Read the data back
+# data_dict = h5open(h5_file, "r") do file
+#     # Read all keys into a dictionary or assign to local variables
+#     # This reads the datasets into memory
+#     ww_loaded = read(file, "ww")
+#     theta_loaded = read(file, "theta")
+#     runtime_loaded = read(file, "runtime")
+
+#     # Return as a tuple or dict
+#     return (ww_loaded, theta_loaded, runtime_loaded)
+# end
+
+# (ww, theta, runtime) = data_dict
