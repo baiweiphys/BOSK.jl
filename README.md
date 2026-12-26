@@ -6,7 +6,7 @@
 
 BO-SK is a non-iterative matrix eigenvalue solver for calculating dispersion relations and growth rates in multispecies plasmas with subtracted-Kappa (SK), subtracted-Maxwellian (SM), and mixed SK-SM velocity distributions.
 
-The current implementation supports parallel (\(\mathbf{k}\parallel\mathbf{B}_0\)) and perpendicular (\(\mathbf{k}\perp\mathbf{B}_0\)) propagation, including anisotropic and drifting particle populations. Extension to oblique propagation is planned.
+The current implementation supports parallel ($\mathbf{k}\parallel\mathbf{B}_0$) and perpendicular ($\mathbf{k}\perp\mathbf{B}_0$) propagation, including anisotropic and drifting particle populations. Extension to oblique propagation is planned.
 
 For SK components, BO-SK uses exact rational representations of the Kappa-modified plasma dispersion functions, while SM components are treated using Padé approximations of the standard plasma dispersion function. These representations yield a linear matrix eigenvalue problem for the Vlasov-Maxwell system, from which multiple damped and unstable modes can be obtained simultaneously without iterative root searches.
 
