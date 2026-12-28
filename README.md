@@ -2,7 +2,7 @@
 
 **Version 0.1.0**
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25673568.svg)](https://doi.org/10.5281/zenodo.25673568)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25690185.svg)](https://doi.org/10.5281/zenodo.25690185)
 
 
 ## Overview
